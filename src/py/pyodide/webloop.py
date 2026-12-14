@@ -9,6 +9,7 @@ import traceback
 import warnings
 import weakref
 from asyncio import Future, Task, sleep
+from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from functools import wraps
 from typing import Any, TypeVar, overload
@@ -223,6 +224,9 @@ class WebLoop(asyncio.AbstractEventLoop):
         self._no_in_progress_handler = None
         self._keyboard_interrupt_handler = None
         self._system_exit_handler = None
+        # Callbacks to run as soon as possible, see _run_ready
+        self._ready: deque[asyncio.Handle] = deque()
+        self._ready_scheduled = False
         # Debug mode is currently no-op (actual asyncio debug features not implemented)
         self._debug = sys.flags.dev_mode or (
             not sys.flags.ignore_environment
@@ -422,10 +426,58 @@ class WebLoop(asyncio.AbstractEventLoop):
         Any positional arguments after the callback will be passed to
         the callback when it is called.
 
-        This schedules the callback on the browser event loop using ``setTimeout(callback, 0)``.
+        Like in CPython's asyncio, the callbacks that are ready run one after the
+        other, in one task of the browser event loop (see ``_run_ready``).
         """
-        delay = 0
-        return self.call_later(delay, callback, *args, context=context)
+        h = asyncio.Handle(callback, args, self, context=context)
+        self._ready.append(h)
+        self._schedule_ready()
+        return h
+
+    def _schedule_ready(self) -> None:
+        """Schedule _run_ready on the browser event loop, unless it already is."""
+        if self._ready_scheduled:
+            return
+        self._ready_scheduled = True
+        scheduleCallback(create_once_callable(self._run_ready, _may_syncify=True), 0)
+
+    def _run_ready(self) -> None:
+        """Run the callbacks that are ready, like one iteration of
+        BaseEventLoop._run_once.
+
+        Callbacks that are added while running them run in the next task of the
+        browser event loop, so that the browser gets to handle other events in
+        between.
+        """
+        self._ready_scheduled = False
+        self._install_running_loop()
+        self._install_asyncgen_hooks()
+        for _ in range(len(self._ready)):
+            if not self._ready:
+                # Another call ran them, see below
+                break
+            h = self._ready.popleft()
+            if self._ready:
+                # If h suspends with run_sync() or raises, the other callbacks
+                # run in the next task instead of waiting for it.
+                self._schedule_ready()
+            self._run_handle(h)
+
+    def _run_handle(self, h: asyncio.Handle) -> None:
+        if h.cancelled():
+            return
+        try:
+            h._run()
+        except SystemExit as e:
+            if self._system_exit_handler:
+                self._system_exit_handler(e.code)
+            else:
+                raise
+        except KeyboardInterrupt:
+            if self._keyboard_interrupt_handler:
+                self._keyboard_interrupt_handler()
+            else:
+                raise
 
     def call_soon_threadsafe(  # type: ignore[override]
         self,
@@ -464,7 +516,8 @@ class WebLoop(asyncio.AbstractEventLoop):
         This uses `setTimeout(callback, delay)`
         """
         # Like CPython's asyncio, a delay in the past runs the callback as soon as possible
-        delay = max(delay, 0)
+        if delay <= 0:
+            return self.call_soon(callback, *args, context=context)
         h = asyncio.Handle(callback, args, self, context=context)
         if delay == math.inf:
             return h
@@ -472,21 +525,7 @@ class WebLoop(asyncio.AbstractEventLoop):
         def run_handle():
             self._install_running_loop()
             self._install_asyncgen_hooks()
-
-            if h.cancelled():
-                return
-            try:
-                h._run()
-            except SystemExit as e:
-                if self._system_exit_handler:
-                    self._system_exit_handler(e.code)
-                else:
-                    raise
-            except KeyboardInterrupt:
-                if self._keyboard_interrupt_handler:
-                    self._keyboard_interrupt_handler()
-                else:
-                    raise
+            self._run_handle(h)
 
         scheduleCallback(
             create_once_callable(run_handle, _may_syncify=True),
@@ -1121,6 +1160,18 @@ def _sleep(t):
         run_sync(sleep(t))
     else:
         _orig_sleep(t)
+
+
+def _on_snapshot_load():
+    """Called after loading a memory snapshot. Callbacks that were scheduled on
+    the JavaScript event loop when the snapshot was made are gone, so drop the
+    handles that they would have run. Otherwise _ready_scheduled would stay set
+    and call_soon() would never schedule anything again.
+    """
+    loop = asyncio._get_running_loop()
+    if isinstance(loop, WebLoop):
+        loop._ready.clear()
+        loop._ready_scheduled = False
 
 
 def _initialize_event_loop():

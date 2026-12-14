@@ -1,6 +1,8 @@
 import pytest
 from pytest_pyodide.decorator import run_in_pyodide
 
+from conftest import requires_jspi
+
 
 def run_with_resolve(selenium, code):
     selenium.run_js(
@@ -824,3 +826,50 @@ async def test_create_task_eager_start(selenium):
     # An eager task starts running in create_task
     assert started == [True]
     assert await task == 7
+
+
+@run_in_pyodide
+async def test_call_soon_order(selenium):
+    # Callbacks run in the order they were scheduled, also the ones scheduled
+    # while the ready callbacks run.
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    order = []
+
+    def cb(i):
+        order.append(i)
+        if i == 0:
+            loop.call_soon(cb, 3)
+
+    for i in range(3):
+        loop.call_soon(cb, i)
+    loop.call_later(0, cb, 4)
+    handle = loop.call_soon(cb, 5)
+    handle.cancel()
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert order == [0, 1, 2, 4, 3]
+
+
+@requires_jspi
+@run_in_pyodide
+async def test_call_soon_callback_suspends(selenium):
+    # If a callback suspends with run_sync(), the callbacks that were scheduled
+    # after it still run.
+    import asyncio
+
+    from pyodide.ffi import run_sync
+
+    loop = asyncio.get_running_loop()
+    fut = loop.create_future()
+    results = []
+
+    def waiter():
+        results.append(run_sync(fut))
+
+    loop.call_soon(waiter)
+    loop.call_soon(fut.set_result, 7)
+    for _ in range(10):
+        await asyncio.sleep(0)
+    assert results == [7]

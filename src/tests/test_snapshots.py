@@ -274,6 +274,27 @@ def test_syncify_in_snapshot_load(selenium_standalone_noload):
     )
 
 
+def test_snapshot_pending_call_soon(selenium_standalone_noload):
+    # The event loop callback scheduled before the snapshot doesn't exist in
+    # the restored instance. Make sure the event loop still works there.
+    selenium = selenium_standalone_noload
+    selenium.run_js(
+        """
+        const py1 = await loadPyodide({_makeSnapshot: true});
+        py1.runPython(`
+            import asyncio
+            asyncio.get_event_loop().call_soon(lambda: None)
+        `);
+        const snapshot = py1.makeMemorySnapshot();
+        const py2 = await loadPyodide({_loadSnapshot: snapshot});
+        await py2.runPythonAsync(`
+            import asyncio
+            await asyncio.sleep(0)
+        `);
+        """
+    )
+
+
 @pytest.mark.xfail_browsers(safari="FIXME")
 def test_make_snapshot_fetch(selenium_standalone_noload):
     selenium = selenium_standalone_noload

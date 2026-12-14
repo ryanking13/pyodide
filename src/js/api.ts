@@ -886,6 +886,9 @@ API.finalizeBootstrap = function (
   API.pyodide_ffi = import_module("pyodide.ffi");
   API.package_loader = import_module("pyodide._package_loader");
   API.pyodide_base = import_module("_pyodide._base");
+  if (snapshotConfig) {
+    import_module("pyodide.webloop")._on_snapshot_load();
+  }
 
   API.sitepackages = API.package_loader.SITE_PACKAGES.__str__();
   API.dsodir = API.package_loader.DSO_DIR.__str__();

@@ -101,6 +101,11 @@ myst:
 
 ### Python API
 
+- {{ Performance }} `WebLoop` now runs the callbacks scheduled with `call_soon()`
+  that are ready one after the other in a single task of the JavaScript event
+  loop, like CPython's asyncio, instead of scheduling a separate JavaScript task
+  for each callback. This makes asyncio code with many small tasks much faster.
+
 - {{ Fix }} Tracebacks for code run with a `filename` now show carets under the
   right characters when the source was indented.
   {pr}`6576`
