@@ -9,7 +9,7 @@ import {
   LoadedPackages,
 } from "./types";
 import { RUNTIME_ENV } from "./environments";
-import type { PyProxy } from "generated/pyproxy";
+import type { PyProxy } from "core/pyproxy";
 import { createLock } from "./common/lock";
 import {
   canonicalizePackageName,

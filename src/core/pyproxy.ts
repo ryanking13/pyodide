@@ -7,11 +7,8 @@
  * This way if a JavaScript error emerges from the wasm, we can escalate it to a
  * fatal error.
  *
- * This is file is preprocessed with -imacros "pyproxy.c". As a result of this,
- * any macros available in pyproxy.c are available here. We only need the flags
- * macros HAS_LENGTH, etc.
- *
- * See Makefile recipe for src/js/pyproxy.gen.ts
+ * The flags (HAS_LENGTH, etc.) come from pyproxy_flags.ts, which mirrors
+ * pyproxy_flags.h so that they match the values computed in pyproxy.c.
  */
 
 declare var Tests: any;
@@ -20,44 +17,48 @@ declare var validSuspender: { value: boolean };
 
 import { TypedArray } from "types";
 import type { PythonError } from "generated/error_handling";
+import {
+  HAS_LENGTH,
+  HAS_GET,
+  HAS_SET,
+  HAS_CONTAINS,
+  IS_ITERABLE,
+  IS_ITERATOR,
+  IS_AWAITABLE,
+  IS_BUFFER,
+  IS_CALLABLE,
+  IS_ASYNC_ITERABLE,
+  IS_ASYNC_ITERATOR,
+  IS_GENERATOR,
+  IS_ASYNC_GENERATOR,
+  IS_SEQUENCE,
+  IS_MUTABLE_SEQUENCE,
+  IS_JSON_ADAPTOR_DICT,
+  IS_JSON_ADAPTOR_SEQUENCE,
+  IS_DICT,
+} from "./pyproxy_flags";
+import { DEREF_U32 } from "./jsmemops";
 
-// pyodide-skip
-
-// Just for this file, we implement a special "skip" pragma. These lines are
-// skipped by the Makefile when producing pyproxy.gen.ts These are actually C
-// macros, but we declare them to make typescript okay with processing the raw
-// file. We need to process the raw file to generate the docs because the C
-// preprocessor deletes comments which kills all the docstrings.
-
-// These declarations make Typescript accept the raw file. However, if we macro
-// preprocess these lines, we get a bunch of syntax errors so they need to be
-// removed from the preprocessed version.
-
-// This also has the benefit that it makes intellisense happy.
-declare var IS_CALLABLE: number;
-declare var HAS_LENGTH: number;
-declare var HAS_GET: number;
-declare var HAS_SET: number;
-declare var HAS_CONTAINS: number;
-declare var IS_ITERABLE: number;
-declare var IS_ITERATOR: number;
-declare var IS_AWAITABLE: number;
-declare var IS_BUFFER: number;
-declare var IS_ASYNC_ITERABLE: number;
-declare var IS_ASYNC_ITERATOR: number;
-declare var IS_GENERATOR: number;
-declare var IS_ASYNC_GENERATOR: number;
-declare var IS_SEQUENCE: number;
-declare var IS_MUTABLE_SEQUENCE: number;
-declare var IS_JSON_ADAPTOR_DICT: number;
-declare var IS_JSON_ADAPTOR_SEQUENCE: number;
-declare var IS_DICT: number;
-
-declare function DEREF_U32(ptr: number, offset: number): number;
-declare function Py_ENTER(): void;
-declare function Py_EXIT(): void;
-// end-pyodide-skip
 declare function enterTask(): void;
+
+/**
+ * Call before calling into Python. Checks that we hold the GIL and marks the
+ * current stack as not suspendable while Python runs. Returns the previous
+ * suspendable state, which must be passed to Py_EXIT afterwards.
+ */
+function Py_ENTER(): boolean {
+  _check_gil();
+  const prevSuspender = validSuspender.value;
+  validSuspender.value = false;
+  return prevSuspender;
+}
+
+/**
+ * Restore the suspendable state saved by Py_ENTER.
+ */
+function Py_EXIT(prevSuspender: boolean): void {
+  validSuspender.value = prevSuspender;
+}
 
 // The default `instanceof` behavior, which ignores Symbol.hasInstance
 const hasInstance = Function.prototype[Symbol.hasInstance];
@@ -98,9 +99,9 @@ if (globalThis.FinalizationRegistry) {
         pyproxy_decref_cache(cache);
       }
       try {
-        Py_ENTER();
+        const prevSuspender = Py_ENTER();
         _Py_DecRef(ptr);
-        Py_EXIT();
+        Py_EXIT(prevSuspender);
       } catch (e) {
         // I'm not really sure what happens if an error occurs inside of a
         // finalizer...
@@ -190,11 +191,11 @@ type PyProxyAttrs = {
 
 const pyproxyAttrsSymbol = Symbol("pyproxy.attrs");
 function pyproxy_getflags(ptrobj: number, is_json_adaptor: boolean) {
-  Py_ENTER();
+  const prevSuspender = Py_ENTER();
   try {
     return _pyproxy_getflags(ptrobj, is_json_adaptor);
   } finally {
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   }
 }
 
@@ -527,10 +528,10 @@ Module.pyproxy_destroy = function (
   pyproxy_decref_cache(shared.cache);
 
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     _Py_DecRef(ptr);
     trace_pyproxy_dealloc(proxy);
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -560,7 +561,7 @@ function callPyObjectImpl(
   const num_pos_args = jsargs.length - num_kwargs;
   let result;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     result = __pyproxy_apply(
       ptrobj,
       jsargs,
@@ -568,7 +569,7 @@ function callPyObjectImpl(
       kwargs_names,
       num_kwargs,
     );
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.maybe_fatal_error(e);
     return;
@@ -578,9 +579,9 @@ function callPyObjectImpl(
   }
   // Automatically schedule coroutines
   if (result && result.type === "coroutine" && result._ensure_future) {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     const is_coroutine = __iscoroutinefunction(ptrobj);
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
     if (is_coroutine) {
       result._ensure_future();
     }
@@ -629,7 +630,7 @@ async function callPyObjectKwargsPromising(
   try {
     // enterTask() decides where the stackStop of the new task should be.
     enterTask();
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     // promisingApply clears the error flag and saves any error into excStatus.
     // This ensures that tasks that are run between when promisingApply resolves
     // and when this task resumes here won't incorrectly observe the error flag.
@@ -647,7 +648,7 @@ async function callPyObjectKwargsPromising(
       num_kwargs,
       exc,
     );
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -660,9 +661,9 @@ async function callPyObjectKwargsPromising(
     }
     // Automatically schedule coroutines
     if (result && result.type === "coroutine" && result._ensure_future) {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       const is_coroutine = __iscoroutinefunction(ptrobj);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
       if (is_coroutine) {
         result._ensure_future();
       }
@@ -745,9 +746,9 @@ export class PyProxy {
     let ptrobj = _getPtr(this);
     let result;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxy_repr(ptrobj);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -870,7 +871,7 @@ export class PyProxy {
       proxies = [];
     }
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = _python2js_custom(
         ptrobj,
         depth,
@@ -879,7 +880,7 @@ export class PyProxy {
         default_converter ?? Module.error,
         eager_converter ?? Module.error,
       );
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -926,9 +927,9 @@ export class PyLengthMethods {
     let ptrobj = _getPtr(this);
     let length;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       length = _PyObject_Size(ptrobj);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -982,7 +983,7 @@ export class PyGetItemMethods {
     const { shared } = _getAttrs(this);
     let result;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       // Cache is only used if isJsonAdaptor is true.
       result = __pyproxy_getitem(
         shared.ptr,
@@ -990,7 +991,7 @@ export class PyGetItemMethods {
         shared.cache.json_adaptor_map,
         isJsonAdaptor(this),
       );
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1049,9 +1050,9 @@ export class PySetItemMethods {
     let ptrobj = _getPtr(this);
     let err;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       err = __pyproxy_setitem(ptrobj, key, value);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1068,9 +1069,9 @@ export class PySetItemMethods {
     let ptrobj = _getPtr(this);
     let err;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       err = __pyproxy_delitem(ptrobj, key);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1106,9 +1107,9 @@ export class PyContainsMethods {
     let ptrobj = _getPtr(this);
     let result;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxy_contains(ptrobj, key);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1145,9 +1146,9 @@ function* iter_helper(
     while (true) {
       let item;
       try {
-        Py_ENTER();
+        const prevSuspender = Py_ENTER();
         item = __pyproxy_iter_next(iterptr, proxyCache, is_json_adaptor);
-        Py_EXIT();
+        Py_EXIT(prevSuspender);
         if (item === Module.error) {
           break;
         }
@@ -1211,9 +1212,9 @@ export class PyIterableMethods {
     let token = {};
     let iterptr;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       iterptr = _PyObject_GetIter(shared.ptr);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1253,9 +1254,9 @@ async function* aiter_helper(iterptr: number, token: {}): AsyncGenerator<any> {
     while (true) {
       let p;
       try {
-        Py_ENTER();
+        const prevSuspender = Py_ENTER();
         p = __pyproxy_aiter_next(iterptr);
-        Py_EXIT();
+        Py_EXIT(prevSuspender);
         if (p === Module.error) {
           break;
         }
@@ -1314,9 +1315,9 @@ export class PyAsyncIterableMethods {
     let token = {};
     let iterptr;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       iterptr = _PyObject_GetAIter(ptrobj);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1370,9 +1371,9 @@ export class PyIteratorMethods {
     let result;
     let done;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxyGen_Send(_getPtr(this), arg);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1413,9 +1414,9 @@ export class PyGeneratorMethods {
   throw(exc: any): IteratorResult<any, any> {
     let result;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxyGen_throw(_getPtr(this), exc);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1446,9 +1447,9 @@ export class PyGeneratorMethods {
     // which gets converted to "Py_None". This is as intended.
     let result: IteratorResult<any, any>;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxyGen_return(_getPtr(this), v);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1494,9 +1495,9 @@ export class PyAsyncIteratorMethods {
   async next(arg: any = undefined): Promise<IteratorResult<any, any>> {
     let p;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       p = __pyproxyGen_asend(_getPtr(this), arg);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1553,9 +1554,9 @@ export class PyAsyncGeneratorMethods {
   async throw(exc: any): Promise<IteratorResult<any, any>> {
     let p;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       p = __pyproxyGen_athrow(_getPtr(this), exc);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -1598,9 +1599,9 @@ export class PyAsyncGeneratorMethods {
   async return(v: any): Promise<IteratorResult<any, any>> {
     let p;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       p = __pyproxyGen_areturn(_getPtr(this));
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -2113,13 +2114,13 @@ function python_hasattr(jsobj: PyProxy, jskey: string) {
   let ptrobj = _getPtr(jsobj);
   let result = -1;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     const pykey = attrNameToPy(jskey);
     if (pykey !== 0) {
       result = __pyproxy_hasattr(ptrobj, pykey);
       releaseAttrName(jskey, pykey);
     }
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -2169,13 +2170,13 @@ function python_getattr(jsobj: PyProxy, key: string) {
   let cache = shared.cache.map;
   let result = Module.error;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     const pykey = attrNameToPy(key);
     if (pykey !== 0) {
       result = __pyproxy_getattr(shared.ptr, pykey, cache);
       releaseAttrName(key, pykey);
     }
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -2192,13 +2193,13 @@ function python_setattr(jsobj: PyProxy, jskey: string, jsval: any) {
   let ptrobj = _getPtr(jsobj);
   let err = -1;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     const pykey = attrNameToPy(jskey);
     if (pykey !== 0) {
       err = __pyproxy_setattr(ptrobj, pykey, jsval);
       releaseAttrName(jskey, pykey);
     }
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -2211,13 +2212,13 @@ function python_delattr(jsobj: PyProxy, jskey: string) {
   let ptrobj = _getPtr(jsobj);
   let err = -1;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     const pykey = attrNameToPy(jskey);
     if (pykey !== 0) {
       err = __pyproxy_delattr(ptrobj, pykey);
       releaseAttrName(jskey, pykey);
     }
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -2235,9 +2236,9 @@ function python_slice_assign(
   let ptrobj = _getPtr(jsobj);
   let res;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     res = __pyproxy_slice_assign(ptrobj, start, stop, val);
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -2251,9 +2252,9 @@ function python_pop(jsobj: any, pop_start: boolean): any {
   let ptrobj = _getPtr(jsobj);
   let res;
   try {
-    Py_ENTER();
+    const prevSuspender = Py_ENTER();
     res = __pyproxy_pop(ptrobj, pop_start);
-    Py_EXIT();
+    Py_EXIT(prevSuspender);
   } catch (e) {
     API.fatal_error(e);
   }
@@ -2371,9 +2372,9 @@ const PyProxyHandlers = {
     let ptrobj = _getPtr(jsobj);
     let result;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxy_ownKeys(ptrobj);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -2657,9 +2658,9 @@ export class PyAwaitableMethods {
     const { promise, resolve, reject } = Promise.withResolvers<any>();
     let err;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       err = __pyproxy_ensure_future(ptr, resolve, reject);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -3085,9 +3086,9 @@ export class PyBufferMethods {
     let this_ptr = _getPtr(this);
     let result;
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       result = __pyproxy_get_buffer(this_ptr);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }
@@ -3178,10 +3179,10 @@ export class PyBufferMethods {
     } finally {
       if (!success) {
         try {
-          Py_ENTER();
+          const prevSuspender = Py_ENTER();
           _PyBuffer_Release(view);
           _PyMem_Free(view);
-          Py_EXIT();
+          Py_EXIT(prevSuspender);
         } catch (e) {
           API.fatal_error(e);
         }
@@ -3377,10 +3378,10 @@ export class PyBufferView {
     }
     // Module.bufferFinalizationRegistry.unregister(this);
     try {
-      Py_ENTER();
+      const prevSuspender = Py_ENTER();
       _PyBuffer_Release(this._view_ptr);
       _PyMem_Free(this._view_ptr);
-      Py_EXIT();
+      Py_EXIT(prevSuspender);
     } catch (e) {
       API.fatal_error(e);
     }

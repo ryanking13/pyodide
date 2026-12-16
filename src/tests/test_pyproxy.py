@@ -1,8 +1,29 @@
 # See also test_typeconversions, and test_python.
+import re
 import time
+from pathlib import Path
 
 import pytest
 from pytest_pyodide.decorator import run_in_pyodide
+
+CORE_DIR = Path(__file__).parents[1] / "core"
+
+
+def test_pyproxy_flags_match():
+    # pyproxy.c computes the flags with the values in pyproxy_flags.h and
+    # pyproxy.ts reads them with the values in pyproxy_flags.ts.
+    c_flags = re.findall(
+        r"^#define\s+(\w+)\s+\(1 << (\d+)\)",
+        (CORE_DIR / "pyproxy_flags.h").read_text(),
+        re.MULTILINE,
+    )
+    ts_flags = re.findall(
+        r"^export const (\w+) = 1 << (\d+);",
+        (CORE_DIR / "pyproxy_flags.ts").read_text(),
+        re.MULTILINE,
+    )
+    assert c_flags
+    assert c_flags == ts_flags
 
 
 @run_in_pyodide

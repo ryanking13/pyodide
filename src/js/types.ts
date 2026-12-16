@@ -1,5 +1,5 @@
 export {};
-import type { PyProxy, PyAwaitable } from "generated/pyproxy";
+import type { PyProxy, PyAwaitable } from "core/pyproxy";
 import { type PyodideAPI } from "./api";
 import { type PyodideConfigWithDefaults } from "./pyodide";
 import { type InFuncType } from "./streams";

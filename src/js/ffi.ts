@@ -17,7 +17,7 @@ export type {
   PyBufferView,
   PySequence,
   PyMutableSequence,
-} from "generated/pyproxy";
+} from "core/pyproxy";
 export type { PythonError } from "generated/error_handling";
 // These need to be imported for their side effects at startup
 import "core/js2python";
@@ -44,7 +44,7 @@ import {
   PyBufferView,
   PySequence,
   PyMutableSequence,
-} from "generated/pyproxy";
+} from "core/pyproxy";
 
 import { PythonError } from "../core/error_handling";
 

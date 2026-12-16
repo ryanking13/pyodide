@@ -4,7 +4,7 @@
  *
  * @private
  */
-import type { PyProxy } from "generated/pyproxy";
+import type { PyProxy } from "./pyproxy";
 import { _PropagatePythonError as PropagateError } from "generated/error_handling";
 import {
   HEAP_INDEX_8,

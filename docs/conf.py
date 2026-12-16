@@ -417,4 +417,6 @@ def setup(app):
     write_console_html(app)
     write_examples(app)
     prune_docs()
+    # Older builds generated a preprocessed copy of pyproxy.ts here. Remove it
+    # so that it isn't documented twice.
     Path("../src/js/generated/pyproxy.ts").unlink(missing_ok=True)
